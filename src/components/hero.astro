@@ -1,0 +1,497 @@
+<input type="file" id="obj-input" accept=".obj" style="display: none;" />
+<input type="file" id="fbx-input" accept=".fbx" style="display: none;" />
+
+<style is:global>
+  body {
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #d3d3d3;
+  }
+
+  canvas {
+    display: block;
+  }
+</style>
+
+<script>
+  import {
+    AmbientLight,
+    Box3,
+    BufferAttribute,
+    CanvasTexture,
+    Color,
+    DirectionalLight,
+    Group,
+    Mesh,
+    MeshStandardMaterial,
+    Object3D,
+    PerspectiveCamera,
+    RepeatWrapping,
+    SRGBColorSpace,
+    Scene,
+    Vector3,
+    WebGLRenderer,
+  } from 'three';
+  import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+  import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+  import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+  import GUI from 'lil-gui';
+  import { baseUrl } from '@/utils/functions';
+
+  let scene: Scene;
+  let camera: PerspectiveCamera;
+  let renderer: WebGLRenderer;
+  let controls: OrbitControls;
+  let currentModel: Object3D | null = null;
+  let modelContainer: Group;
+  let textTexture: CanvasTexture;
+  let textMaterial: MeshStandardMaterial;
+  let ambientLight: AmbientLight;
+  let dirLight: DirectionalLight;
+
+  const settings = {
+    marqueeText: 'REPEATING ',
+    textColor: '#ffffff',
+    bgColor: '#000000',
+    flipHorizontal: true,
+    flipVertical: false,
+    offsetLine: 0.0,
+    speedX: 0.005,
+    speedY: 0.001,
+    repeatX: 3,
+    repeatY: 9,
+    fontSize: 86,
+    modelRotationSpeed: 0.005,
+    uvMapping: 'Cylindrical' as
+      'Original' | 'Cylindrical' | 'Spherical' | 'Planar',
+    modelUrl: baseUrl('/assets/repo-315/hand.obj'),
+    ambientLightColor: '#ffffff',
+    ambientLightIntensity: 1.5,
+    dirLightColor: '#ffffff',
+    dirLightIntensity: 0.8,
+    importOBJ: () =>
+      (document.getElementById('obj-input') as HTMLInputElement).click(),
+    importFBX: () =>
+      (document.getElementById('fbx-input') as HTMLInputElement).click(),
+  };
+
+  function init(): void {
+    scene = new Scene();
+    scene.background = new Color(0xd3d3d3);
+
+    camera = new PerspectiveCamera(
+      45,
+      window.innerWidth / window.innerHeight,
+      0.1,
+      1000,
+    );
+    camera.position.set(0, 0, 15);
+
+    renderer = new WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(window.devicePixelRatio);
+    document.body.appendChild(renderer.domElement);
+
+    controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.05;
+
+    ambientLight = new AmbientLight(
+      settings.ambientLightColor,
+      settings.ambientLightIntensity,
+    );
+    scene.add(ambientLight);
+
+    dirLight = new DirectionalLight(
+      settings.dirLightColor,
+      settings.dirLightIntensity,
+    );
+    dirLight.position.set(10, 20, 10);
+    scene.add(dirLight);
+
+    modelContainer = new Group();
+    scene.add(modelContainer);
+
+    createTextTexture();
+
+    document.fonts.ready.then(() => createTextTexture());
+
+    loadInitialModel();
+
+    setupGUI();
+
+    window.addEventListener('resize', onWindowResize);
+    (document.getElementById('obj-input') as HTMLInputElement).addEventListener(
+      'change',
+      handleOBJImport,
+    );
+    (document.getElementById('fbx-input') as HTMLInputElement).addEventListener(
+      'change',
+      handleFBXImport,
+    );
+
+    animate();
+  }
+
+  function createTextTexture(): void {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1024;
+    canvas.height = 512;
+    const ctx = canvas.getContext('2d') as CanvasRenderingContext2D;
+
+    ctx.fillStyle = settings.bgColor;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.save();
+
+    const scaleX = settings.flipHorizontal ? -1 : 1;
+    const scaleY = settings.flipVertical ? -1 : 1;
+    const transX = settings.flipHorizontal ? canvas.width : 0;
+    const transY = settings.flipVertical ? canvas.height : 0;
+
+    ctx.translate(transX, transY);
+    ctx.scale(scaleX, scaleY);
+
+    ctx.fillStyle = settings.textColor;
+    ctx.font = `900 ${settings.fontSize * 2}px 'Inter', Arial, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    const drawLine = (yPos: number, xOffset: number): void => {
+      ctx.fillText(settings.marqueeText, canvas.width / 2 + xOffset, yPos);
+      ctx.fillText(
+        settings.marqueeText,
+        canvas.width / 2 + xOffset - canvas.width,
+        yPos,
+      );
+      ctx.fillText(
+        settings.marqueeText,
+        canvas.width / 2 + xOffset + canvas.width,
+        yPos,
+      );
+    };
+
+    const offsetPx = settings.offsetLine * canvas.width;
+    drawLine(canvas.height * 0.25, 0);
+    drawLine(canvas.height * 0.75, offsetPx);
+
+    ctx.restore();
+
+    if (!textTexture) {
+      textTexture = new CanvasTexture(canvas);
+      textTexture.wrapS = RepeatWrapping;
+      textTexture.wrapT = RepeatWrapping;
+      textTexture.repeat.set(settings.repeatX, settings.repeatY);
+      textTexture.colorSpace = SRGBColorSpace;
+      textTexture.anisotropy = renderer.capabilities.getMaxAnisotropy();
+
+      textMaterial = new MeshStandardMaterial({
+        map: textTexture,
+        roughness: 0.3,
+        metalness: 0.1,
+      });
+    } else {
+      textTexture.image = canvas;
+      textTexture.repeat.set(settings.repeatX, settings.repeatY);
+      textTexture.needsUpdate = true;
+    }
+  }
+
+  function loadInitialModel(): void {
+    if (settings.modelUrl) {
+      const loader = new OBJLoader();
+      loader.load(
+        settings.modelUrl,
+        (object: Group) => {
+          processImportedModel(object);
+        },
+        undefined,
+        (error: unknown) => {
+          console.error('Error loading initial model from URL:', error);
+        },
+      );
+    }
+  }
+
+  function processImportedModel(object: Object3D): void {
+    modelContainer.clear();
+
+    currentModel = object;
+
+    currentModel.traverse((child: Object3D) => {
+      if ((child as Mesh).isMesh) {
+        const mesh = child as Mesh;
+        mesh.geometry.computeVertexNormals();
+        applyUVMapping(mesh);
+        mesh.material = textMaterial;
+      }
+    });
+
+    const initialBox = new Box3().setFromObject(currentModel);
+    const size = initialBox.getSize(new Vector3());
+    const maxDim = Math.max(size.x, size.y, size.z);
+    const scale = 10 / (maxDim === 0 ? 1 : maxDim);
+    currentModel.scale.set(scale, scale, scale);
+
+    currentModel.updateMatrixWorld(true);
+
+    const scaledBox = new Box3().setFromObject(currentModel);
+    const center = scaledBox.getCenter(new Vector3());
+
+    currentModel.position.x = -center.x;
+    currentModel.position.y = -center.y;
+    currentModel.position.z = -center.z;
+
+    modelContainer.add(currentModel);
+  }
+
+  function applyUVMapping(mesh: Mesh): void {
+    if (!mesh.userData.originalGeometry) {
+      mesh.userData.originalGeometry = mesh.geometry;
+    }
+
+    if (settings.uvMapping === 'Original') {
+      mesh.geometry = mesh.userData.originalGeometry;
+      if (mesh.geometry.attributes.uv) return;
+      console.warn('No UVs found. Generating Cylindrical UVs as fallback.');
+      settings.uvMapping = 'Cylindrical';
+    }
+
+    let geom = mesh.userData.originalGeometry;
+    if (geom.index) {
+      geom = geom.toNonIndexed();
+    } else {
+      geom = geom.clone();
+    }
+    mesh.geometry = geom;
+
+    geom.computeBoundingBox();
+    const bbox = geom.boundingBox as Box3;
+    const center = new Vector3();
+    bbox.getCenter(center);
+    const size = new Vector3();
+    bbox.getSize(size);
+
+    const pos = geom.attributes.position;
+    const uvs = new Float32Array(pos.count * 2);
+
+    for (let i = 0; i < pos.count; i += 3) {
+      const u_vals: number[] = [];
+      const v_vals: number[] = [];
+
+      for (let j = 0; j < 3; j++) {
+        const idx = i + j;
+        const x = pos.getX(idx) - center.x;
+        const y = pos.getY(idx) - center.y;
+        const z = pos.getZ(idx) - center.z;
+
+        let u = 0;
+        let v = 0;
+
+        if (settings.uvMapping === 'Cylindrical') {
+          u = 0.5 + Math.atan2(z, x) / (2 * Math.PI);
+          v = (pos.getY(idx) - bbox.min.y) / (size.y || 1);
+        } else if (settings.uvMapping === 'Spherical') {
+          const dir = new Vector3(x, y, z).normalize();
+          u = 0.5 + Math.atan2(dir.z, dir.x) / (2 * Math.PI);
+          v = 0.5 - Math.asin(dir.y) / Math.PI;
+        } else if (settings.uvMapping === 'Planar') {
+          u = (pos.getX(idx) - bbox.min.x) / (size.x || 1);
+          v = (pos.getY(idx) - bbox.min.y) / (size.y || 1);
+        }
+
+        u_vals.push(u);
+        v_vals.push(v);
+      }
+
+      if (
+        settings.uvMapping === 'Cylindrical' ||
+        settings.uvMapping === 'Spherical'
+      ) {
+        const maxU = Math.max(...u_vals);
+        const minU = Math.min(...u_vals);
+
+        if (maxU - minU > 0.5) {
+          for (let j = 0; j < 3; j++) {
+            if (u_vals[j] < 0.5) {
+              u_vals[j] += 1.0;
+            }
+          }
+        }
+      }
+
+      for (let j = 0; j < 3; j++) {
+        uvs[(i + j) * 2] = u_vals[j];
+        uvs[(i + j) * 2 + 1] = v_vals[j];
+      }
+    }
+
+    geom.setAttribute('uv', new BufferAttribute(uvs, 2));
+    geom.attributes.uv.needsUpdate = true;
+  }
+
+  function handleOBJImport(event: Event): void {
+    const target = event.target as HTMLInputElement;
+    const file = target.files?.[0];
+    if (!file) return;
+
+    const url = URL.createObjectURL(file);
+    const loader = new OBJLoader();
+
+    loader.load(
+      url,
+      (object: Group) => {
+        processImportedModel(object);
+        URL.revokeObjectURL(url);
+      },
+      undefined,
+      (error: unknown) => {
+        console.error('Error loading OBJ:', error);
+      },
+    );
+
+    target.value = '';
+  }
+
+  function handleFBXImport(event: Event): void {
+    const target = event.target as HTMLInputElement;
+    const file = target.files?.[0];
+    if (!file) return;
+
+    const url = URL.createObjectURL(file);
+    const loader = new FBXLoader();
+
+    loader.load(
+      url,
+      (object: Group) => {
+        processImportedModel(object);
+        URL.revokeObjectURL(url);
+      },
+      undefined,
+      (error: unknown) => {
+        console.error('Error loading FBX:', error);
+      },
+    );
+
+    target.value = '';
+  }
+
+  function setupGUI(): void {
+    const gui = new GUI({ title: 'Scene Settings' });
+
+    const texFolder = gui.addFolder('Marquee Texture');
+    texFolder
+      .add(settings, 'marqueeText')
+      .name('Text')
+      .onChange(() => createTextTexture());
+    texFolder
+      .addColor(settings, 'textColor')
+      .name('Text Color')
+      .onChange(() => createTextTexture());
+    texFolder
+      .addColor(settings, 'bgColor')
+      .name('Background Color')
+      .onChange(() => createTextTexture());
+    texFolder
+      .add(settings, 'flipHorizontal')
+      .name('Flip Horizontal')
+      .onChange(() => createTextTexture());
+    texFolder
+      .add(settings, 'flipVertical')
+      .name('Flip Vertical')
+      .onChange(() => createTextTexture());
+    texFolder
+      .add(settings, 'offsetLine', -0.5, 0.5, 0.01)
+      .name('Offset Line')
+      .onChange(() => createTextTexture());
+    texFolder
+      .add(settings, 'fontSize', 10, 100, 1)
+      .name('Font Size')
+      .onChange(() => createTextTexture());
+    texFolder
+      .add(settings, 'repeatX', 1, 20, 1)
+      .name('Tile X')
+      .onChange((v: number) => {
+        settings.repeatX = v;
+        createTextTexture();
+      });
+    texFolder
+      .add(settings, 'repeatY', 1, 20, 1)
+      .name('Tile Y')
+      .onChange((v: number) => {
+        settings.repeatY = v;
+        createTextTexture();
+      });
+    texFolder.add(settings, 'speedX', -0.05, 0.05, 0.001).name('Speed X');
+    texFolder.add(settings, 'speedY', -0.05, 0.05, 0.001).name('Speed Y');
+
+    const sceneFolder = gui.addFolder('Model Settings');
+    sceneFolder
+      .add(settings, 'modelRotationSpeed', 0, 0.05, 0.001)
+      .name('Auto Rotation');
+    sceneFolder
+      .add(settings, 'uvMapping', [
+        'Original',
+        'Cylindrical',
+        'Spherical',
+        'Planar',
+      ])
+      .name('UV Projection')
+      .onChange(() => {
+        if (currentModel) {
+          currentModel.traverse((child: Object3D) => {
+            if ((child as Mesh).isMesh) applyUVMapping(child as Mesh);
+          });
+        }
+      });
+
+    const lightFolder = gui.addFolder('Lighting Settings');
+    lightFolder
+      .addColor(settings, 'ambientLightColor')
+      .name('Ambient Color')
+      .onChange((color: string) => ambientLight.color.set(color));
+    lightFolder
+      .add(settings, 'ambientLightIntensity', 0, 2, 0.01)
+      .name('Ambient Intensity')
+      .onChange((intensity: number) => (ambientLight.intensity = intensity));
+    lightFolder
+      .addColor(settings, 'dirLightColor')
+      .name('Directional Color')
+      .onChange((color: string) => dirLight.color.set(color));
+    lightFolder
+      .add(settings, 'dirLightIntensity', 0, 2, 0.01)
+      .name('Directional Intensity')
+      .onChange((intensity: number) => (dirLight.intensity = intensity));
+
+    const importFolder = gui.addFolder('Import 3D Model');
+    importFolder.add(settings, 'importOBJ').name('Load .OBJ File');
+    importFolder.add(settings, 'importFBX').name('Load .FBX File');
+
+    gui.close();
+  }
+
+  function onWindowResize(): void {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  }
+
+  function animate(): void {
+    requestAnimationFrame(animate);
+
+    if (textTexture) {
+      textTexture.offset.x -= settings.speedX;
+      textTexture.offset.y -= settings.speedY;
+    }
+
+    if (modelContainer) {
+      modelContainer.rotation.y += settings.modelRotationSpeed;
+    }
+
+    controls.update();
+    renderer.render(scene, camera);
+  }
+
+  init();
+</script>
